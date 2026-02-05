@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EHR Interoperability Converter</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .anim-spin { animation: spin 1s linear infinite; }
+  </style>
+</head>
+<body class="bg-gradient-to-br from-blue-50 to-indigo-50 min-h-screen">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState } = React;
+
+    /* ================================================================== */
+    /*  SVG Icons (replace lucide-react)                                  */
+    /* ================================================================== */
+    const Icon = ({ d, size = 20, className = '' }) => (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d={d}/></svg>
+    );
+    const UploadIcon   = (p) => <Icon {...p} d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" />;
+    const DownloadIcon = (p) => <Icon {...p} d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" />;
+    const ArrowRightIcon = (p) => <Icon {...p} d="M5 12h14M12 5l7 7-7 7" />;
+    const RefreshIcon = ({ size = 20, className = '' }) => (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+        <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
+        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+      </svg>
+    );
+    const CheckCircleIcon = ({ size = 24, className = '' }) => (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+        <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
+      </svg>
+    );
+    const AlertCircleIcon = ({ size = 24, className = '' }) => (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+        <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+      </svg>
+    );
+    const FileTextIcon = ({ size = 48, className = '' }) => (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/>
+      </svg>
+    );
+
+    /* ================================================================== */
+    /*  HL7 v2 Parser                                                     */
+    /* ================================================================== */
+    function parseHL7(raw) {
+      const lines = raw.split(/\r?\n/).filter(Boolean);
+      const segments = {};
+      const multiSegments = {};
+
+      lines.forEach(line => {
+        const tag = line.substring(0, 3);
+        const fields = line.split('|');
+        if (['OBX','DG1','AL1','NK1'].includes(tag)) {
+          if (!multiSegments[tag]) multiSegments[tag] = [];
+          multiSegments[tag].push(fields);
+        } else {
+          segments[tag] = fields;
+        }
+      });
+      return { segments, multiSegments };
+    }
+
+    function getComponent(field, idx) {
+      if (!field) return '';
+      const parts = field.split('^');
+      return (parts[idx] || '').trim();
+    }
+
+    /* ================================================================== */
+    /*  HL7 -> FHIR R4 Converter                                         */
+    /* ================================================================== */
+    function hl7ToFhir(raw) {
+      const { segments, multiSegments } = parseHL7(raw);
+      const entries = [];
+
+      // --- Patient ---
+      const pid = segments.PID;
+      if (pid) {
+        const patientId = getComponent(pid[3], 0) || 'unknown';
+        const familyName = getComponent(pid[5], 0);
+        const givenNames = [getComponent(pid[5], 1), getComponent(pid[5], 2)].filter(Boolean);
+        const dob = pid[7] ? `${pid[7].substring(0,4)}-${pid[7].substring(4,6)}-${pid[7].substring(6,8)}` : '';
+        const genderRaw = (pid[8] || '').toUpperCase();
+        const gender = genderRaw === 'M' ? 'male' : genderRaw === 'F' ? 'female' : 'unknown';
+        const race = getComponent(pid[10], 0);
+        const addrParts = (pid[11] || '').split('^');
+        const phone1 = pid[13] || '';
+        const phone2 = pid[14] || '';
+        const marital = pid[16] || '';
+        const ssn = pid[19] || '';
+
+        const patient = {
+          resource: {
+            resourceType: 'Patient',
+            id: `patient-${patientId}`,
+            identifier: [
+              { system: 'urn:oid:hospital', value: patientId, type: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/v2-0203', code: 'MR', display: 'Medical Record Number' }] } }
+            ],
+            name: [{ family: familyName, given: givenNames }],
+            gender,
+            birthDate: dob,
+            address: addrParts.length > 0 ? [{
+              line: [addrParts[0] || ''],
+              city: addrParts[2] || '',
+              state: addrParts[3] || '',
+              postalCode: addrParts[4] || '',
+              country: addrParts[5] || ''
+            }] : [],
+            telecom: [
+              phone1 && { system: 'phone', value: phone1, use: 'home' },
+              phone2 && { system: 'phone', value: phone2, use: 'mobile' }
+            ].filter(Boolean),
+            maritalStatus: marital ? { coding: [{ code: marital }] } : undefined
+          },
+          request: { method: 'POST', url: 'Patient' }
+        };
+        if (ssn) patient.resource.identifier.push({ system: 'urn:oid:ssn', value: ssn });
+        entries.push(patient);
+      }
+
+      // --- RelatedPerson (NK1) ---
+      (multiSegments.NK1 || []).forEach((nk, i) => {
+        const name = nk[2] || '';
+        const rel  = nk[3] || '';
+        const addr = nk[4] || '';
+        const ph1  = nk[5] || '';
+        const ph2  = nk[6] || '';
+        const role = nk[7] || '';
+        entries.push({
+          resource: {
+            resourceType: 'RelatedPerson',
+            id: `related-${i + 1}`,
+            patient: { reference: entries[0] ? `Patient/${entries[0].resource.id}` : 'Patient/unknown' },
+            name: [{ family: getComponent(name, 0), given: [getComponent(name, 1)].filter(Boolean) }],
+            relationship: [{ coding: [{ system: 'http://terminology.hl7.org/CodeSystem/v2-0131', code: getComponent(rel, 0), display: getComponent(rel, 1) }] }],
+            telecom: [ph1 && { system: 'phone', value: ph1 }, ph2 && { system: 'phone', value: ph2 }].filter(Boolean),
+            address: addr ? [{ text: addr.replace(/\^/g, ', ') }] : []
+          },
+          request: { method: 'POST', url: 'RelatedPerson' }
+        });
+      });
+
+      // --- Encounter (PV1) ---
+      const pv1 = segments.PV1;
+      if (pv1) {
+        const patClass = pv1[2] === 'I' ? 'inpatient' : pv1[2] === 'O' ? 'outpatient' : pv1[2] === 'E' ? 'emergency' : 'other';
+        const loc = (pv1[3] || '').split('^');
+        const attendDoc = pv1[7] || '';
+        const admitDate = pv1[44] || '';
+        entries.push({
+          resource: {
+            resourceType: 'Encounter',
+            id: 'encounter-1',
+            status: 'in-progress',
+            class: { system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: patClass },
+            subject: { reference: entries[0] ? `Patient/${entries[0].resource.id}` : 'Patient/unknown' },
+            location: loc[0] ? [{ location: { display: loc.join(' - ') } }] : [],
+            participant: attendDoc ? [{
+              individual: { display: `${getComponent(attendDoc, 1)} ${getComponent(attendDoc, 2)} ${getComponent(attendDoc, 0)}`.trim() }
+            }] : [],
+            period: admitDate ? { start: `${admitDate.substring(0,4)}-${admitDate.substring(4,6)}-${admitDate.substring(6,8)}` } : undefined
+          },
+          request: { method: 'POST', url: 'Encounter' }
+        });
+      }
+
+      // --- Observations (OBR + OBX) ---
+      const obr = segments.OBR;
+      const obrCode = obr ? getComponent(obr[4], 0) : '';
+      const obrDisplay = obr ? getComponent(obr[4], 1) : '';
+
+      (multiSegments.OBX || []).forEach((obx, i) => {
+        const code = getComponent(obx[3], 0);
+        const display = getComponent(obx[3], 1);
+        const value = obx[5] || '';
+        const unit = obx[6] || '';
+        const refRange = obx[7] || '';
+        const flag = obx[8] || '';
+        const status = obx[11] || '';
+
+        const interp = flag === 'H' ? 'High' : flag === 'L' ? 'Low' : flag === 'N' ? 'Normal' : flag;
+
+        entries.push({
+          resource: {
+            resourceType: 'Observation',
+            id: `observation-${i + 1}`,
+            status: status === 'F' ? 'final' : 'preliminary',
+            category: [{ coding: [{ system: 'http://terminology.hl7.org/CodeSystem/observation-category', code: 'laboratory', display: 'Laboratory' }] }],
+            code: { coding: [{ system: 'http://loinc.org', code, display }], text: display },
+            subject: { reference: entries[0] ? `Patient/${entries[0].resource.id}` : 'Patient/unknown' },
+            valueQuantity: { value: parseFloat(value) || 0, unit, system: 'http://unitsofmeasure.org' },
+            referenceRange: [{ text: refRange }],
+            interpretation: interp ? [{ coding: [{ display: interp }] }] : undefined
+          },
+          request: { method: 'POST', url: 'Observation' }
+        });
+      });
+
+      // --- Conditions (DG1) ---
+      (multiSegments.DG1 || []).forEach((dg, i) => {
+        const code = getComponent(dg[3], 0);
+        const display = getComponent(dg[3], 1);
+        const system = getComponent(dg[3], 2);
+        const dateRaw = dg[5] || '';
+        const dDate = dateRaw.length >= 8 ? `${dateRaw.substring(0,4)}-${dateRaw.substring(4,6)}-${dateRaw.substring(6,8)}` : '';
+
+        entries.push({
+          resource: {
+            resourceType: 'Condition',
+            id: `condition-${i + 1}`,
+            clinicalStatus: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-clinical', code: 'active' }] },
+            code: {
+              coding: [{
+                system: system === 'ICD10' ? 'http://hl7.org/fhir/sid/icd-10' : `urn:oid:${system}`,
+                code,
+                display
+              }],
+              text: display
+            },
+            subject: { reference: entries[0] ? `Patient/${entries[0].resource.id}` : 'Patient/unknown' },
+            onsetDateTime: dDate || undefined
+          },
+          request: { method: 'POST', url: 'Condition' }
+        });
+      });
+
+      // --- Allergies (AL1) ---
+      (multiSegments.AL1 || []).forEach((al, i) => {
+        const typeCode = al[2] || '';
+        const allergenCode = getComponent(al[3], 0);
+        const allergenDisplay = getComponent(al[3], 1);
+        const allergenSystem = getComponent(al[3], 2);
+        const severity = al[4] || '';
+        const reaction = al[5] || '';
+
+        const sevMap = { MI: 'mild', MO: 'moderate', SV: 'severe' };
+
+        entries.push({
+          resource: {
+            resourceType: 'AllergyIntolerance',
+            id: `allergy-${i + 1}`,
+            clinicalStatus: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical', code: 'active' }] },
+            type: typeCode === 'DA' ? 'allergy' : typeCode === 'FA' ? 'intolerance' : 'allergy',
+            category: [typeCode === 'DA' ? 'medication' : typeCode === 'FA' ? 'food' : 'environment'],
+            criticality: severity === 'SV' ? 'high' : 'low',
+            code: {
+              coding: [{ system: allergenSystem ? `urn:oid:${allergenSystem}` : 'http://snomed.info/sct', code: allergenCode, display: allergenDisplay }],
+              text: allergenDisplay
+            },
+            patient: { reference: entries[0] ? `Patient/${entries[0].resource.id}` : 'Patient/unknown' },
+            reaction: reaction ? [{ manifestation: [{ text: reaction }], severity: sevMap[severity] || 'moderate' }] : []
+          },
+          request: { method: 'POST', url: 'AllergyIntolerance' }
+        });
+      });
+
+      return JSON.stringify({
+        resourceType: 'Bundle',
+        type: 'transaction',
+        timestamp: new Date().toISOString(),
+        entry: entries
+      }, null, 2);
+    }
+
+    /* ================================================================== */
+    /*  FHIR -> HL7 v2 Converter                                         */
+    /* ================================================================== */
+    function fhirToHl7(raw) {
+      let bundle;
+      try { bundle = JSON.parse(raw); } catch { throw new Error('JSON no valido'); }
+
+      const resources = (bundle.entry || []).map(e => e.resource).filter(Boolean);
+      const lines = [];
+      const now = new Date();
+      const ts = now.toISOString().replace(/[-T:\.Z]/g, '').substring(0, 14);
+
+      // MSH
+      lines.push(`MSH|^~\\&|CONVERTER|SYSTEM|TARGET|TARGET_SYS|${ts}||ADT^A01|MSG${ts}|P|2.5`);
+
+      // Patient -> PID
+      const pat = resources.find(r => r.resourceType === 'Patient');
+      if (pat) {
+        const id = pat.identifier?.[0]?.value || pat.id || '';
+        const name = pat.name?.[0] || {};
+        const family = name.family || '';
+        const given = (name.given || []).join('^');
+        const dob = (pat.birthDate || '').replace(/-/g, '');
+        const gender = pat.gender === 'male' ? 'M' : pat.gender === 'female' ? 'F' : 'U';
+        const addr = pat.address?.[0] || {};
+        const addrStr = `${(addr.line || [])[0] || ''}^^${addr.city || ''}^${addr.state || ''}^${addr.postalCode || ''}^${addr.country || ''}`;
+        const phone = pat.telecom?.find(t => t.system === 'phone')?.value || '';
+        lines.push(`PID|1||${id}^^^HOSPITAL^MR||${family}^${given}||${dob}|${gender}|||${addrStr}||${phone}`);
+      }
+
+      // RelatedPerson -> NK1
+      resources.filter(r => r.resourceType === 'RelatedPerson').forEach((rp, i) => {
+        const name = rp.name?.[0] || {};
+        const rel = rp.relationship?.[0]?.coding?.[0] || {};
+        const phone = rp.telecom?.[0]?.value || '';
+        const addr = rp.address?.[0]?.text || '';
+        lines.push(`NK1|${i + 1}|${name.family || ''}^${(name.given || [])[0] || ''}|${rel.code || ''}^${rel.display || ''}|${addr}|${phone}`);
+      });
+
+      // Encounter -> PV1
+      const enc = resources.find(r => r.resourceType === 'Encounter');
+      if (enc) {
+        const cls = enc.class?.code === 'inpatient' ? 'I' : enc.class?.code === 'outpatient' ? 'O' : 'I';
+        const doc = enc.participant?.[0]?.individual?.display || '';
+        lines.push(`PV1|1|${cls}||||${doc}`);
+      }
+
+      // Observations -> OBR + OBX
+      const obs = resources.filter(r => r.resourceType === 'Observation');
+      if (obs.length > 0) {
+        lines.push(`OBR|1||LAB001|24331-1^LABORATORY PANEL^LN|||${ts}`);
+        obs.forEach((o, i) => {
+          const code = o.code?.coding?.[0]?.code || '';
+          const display = o.code?.coding?.[0]?.display || o.code?.text || '';
+          const val = o.valueQuantity?.value ?? '';
+          const unit = o.valueQuantity?.unit || '';
+          const ref = o.referenceRange?.[0]?.text || '';
+          const interp = o.interpretation?.[0]?.coding?.[0]?.display || '';
+          const flag = interp.toLowerCase().includes('high') ? 'H' : interp.toLowerCase().includes('low') ? 'L' : 'N';
+          const status = o.status === 'final' ? 'F' : 'P';
+          lines.push(`OBX|${i + 1}|NM|${code}^${display}^LN||${val}|${unit}|${ref}|${flag}|||${status}`);
+        });
+      }
+
+      // Conditions -> DG1
+      resources.filter(r => r.resourceType === 'Condition').forEach((c, i) => {
+        const code = c.code?.coding?.[0]?.code || '';
+        const display = c.code?.coding?.[0]?.display || c.code?.text || '';
+        const sys = c.code?.coding?.[0]?.system?.includes('icd-10') ? 'ICD10' : 'ICD10';
+        const onset = (c.onsetDateTime || '').replace(/-/g, '') + '000000';
+        lines.push(`DG1|${i + 1}||${code}^${display}^${sys}||${onset.substring(0, 14)}|A`);
+      });
+
+      // Allergies -> AL1
+      resources.filter(r => r.resourceType === 'AllergyIntolerance').forEach((a, i) => {
+        const cat = a.category?.[0] || '';
+        const typeCode = cat === 'medication' ? 'DA' : cat === 'food' ? 'FA' : 'DA';
+        const code = a.code?.coding?.[0]?.code || '';
+        const display = a.code?.coding?.[0]?.display || a.code?.text || '';
+        const sys = a.code?.coding?.[0]?.system || '';
+        const sev = a.criticality === 'high' ? 'SV' : 'MO';
+        const reaction = a.reaction?.[0]?.manifestation?.[0]?.text || '';
+        lines.push(`AL1|${i + 1}|${typeCode}|${code}^${display}^${sys}|${sev}|${reaction}`);
+      });
+
+      return lines.join('\n');
+    }
+
+    /* ================================================================== */
+    /*  PDF / Clinical Record Generator                                   */
+    /* ================================================================== */
+    function generateClinicalHTML(dataSource, formatType) {
+      let patient = {}, contacts = [], encounter = null, observations = [], diagnoses = [], allergies = [];
+
+      if (formatType === 'HL7') {
+        const { segments, multiSegments } = parseHL7(dataSource);
+        const pid = segments.PID;
+        if (pid) {
+          patient = {
+            name: `${getComponent(pid[5],2) ? getComponent(pid[5],2) + ' ' : ''}${getComponent(pid[5],1)} ${getComponent(pid[5],0)}`.trim(),
+            id: getComponent(pid[3], 0),
+            dob: pid[7] ? `${pid[7].substring(0,4)}-${pid[7].substring(4,6)}-${pid[7].substring(6,8)}` : '',
+            gender: pid[8] === 'F' ? 'Femenino' : pid[8] === 'M' ? 'Masculino' : pid[8],
+            address: (pid[11] || '').replace(/\^/g, ', '),
+            phone1: pid[13] || '', phone2: pid[14] || '',
+            marital: pid[16] || '', ssn: pid[19] || '', ethnicity: getComponent(pid[10], 0)
+          };
+        }
+        (multiSegments.NK1 || []).forEach(nk => {
+          contacts.push({ name: (nk[2] || '').replace(/\^/g, ' ').trim(), relation: getComponent(nk[3], 1), phone: nk[5] || '', address: (nk[4] || '').replace(/\^/g, ', ') });
+        });
+        const pv1 = segments.PV1;
+        if (pv1) {
+          encounter = {
+            type: pv1[2] === 'I' ? 'Hospitalización' : 'Ambulatorio',
+            location: (pv1[3] || '').replace(/\^/g, ' - '),
+            doctor: `${getComponent(pv1[7],1)} ${getComponent(pv1[7],2)} ${getComponent(pv1[7],0)}`.trim(),
+            admitDate: pv1[44] ? `${pv1[44].substring(0,4)}-${pv1[44].substring(4,6)}-${pv1[44].substring(6,8)}` : ''
+          };
+        }
+        (multiSegments.OBX || []).forEach(obx => {
+          observations.push({
+            name: getComponent(obx[3], 1), code: getComponent(obx[3], 0),
+            value: obx[5] || '', unit: obx[6] || '', range: obx[7] || '',
+            flag: obx[8] === 'H' ? 'Alto' : obx[8] === 'L' ? 'Bajo' : 'Normal'
+          });
+        });
+        (multiSegments.DG1 || []).forEach(dg => {
+          diagnoses.push({ code: getComponent(dg[3], 0), name: getComponent(dg[3], 1), system: getComponent(dg[3], 2), date: dg[5] ? `${dg[5].substring(0,4)}-${dg[5].substring(4,6)}-${dg[5].substring(6,8)}` : '' });
+        });
+        (multiSegments.AL1 || []).forEach(al => {
+          allergies.push({ type: al[2] === 'DA' ? 'Medicamento' : al[2] === 'FA' ? 'Alimento' : 'Otro', name: getComponent(al[3], 1), severity: al[4] === 'SV' ? 'Severa' : al[4] === 'MO' ? 'Moderada' : 'Leve', reaction: al[5] || '' });
+        });
+      } else {
+        let bundle;
+        try { bundle = JSON.parse(dataSource); } catch { throw new Error('JSON no valido'); }
+        const res = (bundle.entry || []).map(e => e.resource).filter(Boolean);
+        const pat = res.find(r => r.resourceType === 'Patient');
+        if (pat) {
+          const n = pat.name?.[0] || {};
+          const a = pat.address?.[0] || {};
+          patient = {
+            name: `${(n.given || []).join(' ')} ${n.family || ''}`.trim(),
+            id: pat.identifier?.[0]?.value || pat.id || '',
+            dob: pat.birthDate || '',
+            gender: pat.gender === 'female' ? 'Femenino' : pat.gender === 'male' ? 'Masculino' : pat.gender,
+            address: `${(a.line || []).join(', ')}, ${a.city || ''}, ${a.state || ''} ${a.postalCode || ''}, ${a.country || ''}`,
+            phone1: pat.telecom?.[0]?.value || ''
+          };
+        }
+        res.filter(r => r.resourceType === 'RelatedPerson').forEach(rp => {
+          const n = rp.name?.[0] || {};
+          contacts.push({ name: `${(n.given||[]).join(' ')} ${n.family||''}`.trim(), relation: rp.relationship?.[0]?.coding?.[0]?.display || '', phone: rp.telecom?.[0]?.value || '' });
+        });
+        const enc = res.find(r => r.resourceType === 'Encounter');
+        if (enc) encounter = { type: enc.class?.code || '', doctor: enc.participant?.[0]?.individual?.display || '', admitDate: enc.period?.start || '' };
+        res.filter(r => r.resourceType === 'Observation').forEach(o => {
+          observations.push({ name: o.code?.coding?.[0]?.display || o.code?.text || '', code: o.code?.coding?.[0]?.code || '', value: o.valueQuantity?.value ?? '', unit: o.valueQuantity?.unit || '', range: o.referenceRange?.[0]?.text || '', flag: o.interpretation?.[0]?.coding?.[0]?.display || 'Normal' });
+        });
+        res.filter(r => r.resourceType === 'Condition').forEach(c => {
+          diagnoses.push({ code: c.code?.coding?.[0]?.code || '', name: c.code?.coding?.[0]?.display || c.code?.text || '', date: c.onsetDateTime || '' });
+        });
+        res.filter(r => r.resourceType === 'AllergyIntolerance').forEach(a => {
+          allergies.push({ type: a.category?.[0] || '', name: a.code?.coding?.[0]?.display || a.code?.text || '', severity: a.criticality === 'high' ? 'Severa' : 'Moderada', reaction: a.reaction?.[0]?.manifestation?.[0]?.text || '' });
+        });
+      }
+
+      const today = new Date().toLocaleDateString('es-ES', { year: 'numeric', month: 'long', day: 'numeric' });
+
+      return `<!DOCTYPE html>
+<html lang="es"><head><meta charset="UTF-8"><title>Historia Clinica</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 40px; color: #1f2937; line-height: 1.6; }
+  h1 { color: #1e40af; font-size: 24px; border-bottom: 3px solid #1e40af; padding-bottom: 8px; }
+  h2 { color: #374151; font-size: 18px; margin-top: 30px; border-bottom: 2px solid #d1d5db; padding-bottom: 4px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { border: 1px solid #d1d5db; padding: 8px 12px; text-align: left; font-size: 14px; }
+  th { background: #dbeafe; color: #1e40af; font-weight: 600; }
+  .allergy-row { background: #fef2f2; color: #991b1b; font-weight: 600; }
+  .flag-alto { color: #dc2626; font-weight: 700; }
+  .flag-normal { color: #16a34a; }
+  .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; margin-top: 10px; }
+  .info-grid dt { font-weight: 600; color: #4b5563; font-size: 13px; }
+  .info-grid dd { margin: 0; font-size: 14px; }
+  @media print { body { margin: 20px; } }
+</style></head><body>
+<h1>HISTORIA CLINICA ELECTRONICA</h1>
+<p style="color:#6b7280;font-size:13px;">Fecha de generacion: ${today}</p>
+
+<h2>1. Datos del Paciente</h2>
+<dl class="info-grid">
+  <dt>Nombre Completo</dt><dd>${patient.name || '-'}</dd>
+  <dt>ID / MRN</dt><dd>${patient.id || '-'}</dd>
+  <dt>Fecha de Nacimiento</dt><dd>${patient.dob || '-'}</dd>
+  <dt>Genero</dt><dd>${patient.gender || '-'}</dd>
+  <dt>Direccion</dt><dd>${patient.address || '-'}</dd>
+  <dt>Telefono</dt><dd>${[patient.phone1, patient.phone2].filter(Boolean).join(' / ') || '-'}</dd>
+</dl>
+
+${contacts.length > 0 ? `<h2>2. Contactos de Emergencia</h2>
+<table><tr><th>Nombre</th><th>Relacion</th><th>Telefono</th><th>Direccion</th></tr>
+${contacts.map(c => `<tr><td>${c.name}</td><td>${c.relation}</td><td>${c.phone}</td><td>${c.address || '-'}</td></tr>`).join('')}
+</table>` : ''}
+
+${encounter ? `<h2>3. Informacion de Visita</h2>
+<dl class="info-grid">
+  <dt>Tipo</dt><dd>${encounter.type}</dd>
+  <dt>Ubicacion</dt><dd>${encounter.location || '-'}</dd>
+  <dt>Medico Tratante</dt><dd>${encounter.doctor || '-'}</dd>
+  <dt>Fecha de Admision</dt><dd>${encounter.admitDate || '-'}</dd>
+</dl>` : ''}
+
+${diagnoses.length > 0 ? `<h2>4. Diagnosticos</h2>
+<table><tr><th>Codigo</th><th>Diagnostico</th><th>Fecha</th></tr>
+${diagnoses.map(d => `<tr><td>${d.code}</td><td>${d.name}</td><td>${d.date || '-'}</td></tr>`).join('')}
+</table>` : ''}
+
+${observations.length > 0 ? `<h2>5. Resultados de Laboratorio</h2>
+<table><tr><th>Prueba</th><th>Codigo</th><th>Valor</th><th>Unidad</th><th>Rango Normal</th><th>Estado</th></tr>
+${observations.map(o => `<tr><td>${o.name}</td><td>${o.code}</td><td>${o.value}</td><td>${o.unit}</td><td>${o.range}</td><td class="${o.flag === 'Alto' ? 'flag-alto' : 'flag-normal'}">${o.flag}</td></tr>`).join('')}
+</table>` : ''}
+
+${allergies.length > 0 ? `<h2>6. Alergias</h2>
+<table><tr><th>Tipo</th><th>Alergeno</th><th>Severidad</th><th>Reaccion</th></tr>
+${allergies.map(a => `<tr class="allergy-row"><td>${a.type}</td><td>${a.name}</td><td>${a.severity}</td><td>${a.reaction}</td></tr>`).join('')}
+</table>` : ''}
+
+<p style="margin-top:40px;font-size:12px;color:#9ca3af;border-top:1px solid #e5e7eb;padding-top:12px;">
+Generado por EHR Interoperability Converter &mdash; ${today}
+</p>
+</body></html>`;
+    }
+
+    /* ================================================================== */
+    /*  Example Data                                                      */
+    /* ================================================================== */
+    const hl7Example = `MSH|^~\\&|EPIC|HOSPITAL_A|LAB|LAB_SYSTEM|20240122143000||ORU^R01|MSG20240122001|P|2.5
+PID|1||987654321^^^HOSPITAL_A^MR||GARCIA^MARIA^TERESA^DR||19750523|F||2135-2|CALLE MAYOR 45 3B^^MADRID^MADRID^28013^ESP||(34)915551234|(34)666123456||S|CAT|123456789|||H|ES
+NK1|1|GARCIA^JUAN^|SPO^SPOUSE|CALLE MAYOR 45 3B^^MADRID^MADRID^28013|(34)666987654|(34)915551234|EC^EMERGENCY CONTACT
+NK1|2|LOPEZ^ANA^|MTH^MOTHER|AV CONSTITUCION 12^^MADRID^MADRID^28001|(34)913334444||NOK^NEXT OF KIN
+PV1|1|I|4N^401^01^HOSPITAL_A||||123456^RODRIGUEZ^CARLOS^A^DR^MD|987654^FERNANDEZ^LAURA^^DR^MD|CARD||||ADM|||123456^RODRIGUEZ^CARLOS^A^DR^MD|INP|12345678||||||||||||||||||HOSPITAL_A|||A|||20240120080000
+OBR|1|ORD123456|LAB987654|24331-1^LIPID PANEL^LN|||20240122080000
+OBX|1|NM|2093-3^CHOLESTEROL TOTAL^LN||245|mg/dL|<200|H|||F
+OBX|2|NM|2571-8^TRIGLYCERIDES^LN||180|mg/dL|<150|H|||F
+OBX|3|NM|2085-9^HDL CHOLESTEROL^LN||42|mg/dL|>40|N|||F
+OBX|4|NM|13457-7^LDL CHOLESTEROL^LN||167|mg/dL|<100|H|||F
+DG1|1||I50.0^CONGESTIVE HEART FAILURE^ICD10||20240120080000|A
+DG1|2||E78.5^HYPERLIPIDEMIA^ICD10||20240115000000|A
+AL1|1|DA|1191^ASPIRIN^RxNorm|MO|RASH
+AL1|2|FA|22^PEANUTS^UNII|SV|ANAPHYLAXIS`;
+
+    const fhirExample = JSON.stringify({
+      resourceType: "Bundle",
+      type: "transaction",
+      entry: [{
+        resource: {
+          resourceType: "Patient", id: "patient-001",
+          identifier: [{ system: "http://hospital.example.org", value: "987654321" }],
+          name: [{ family: "Garcia", given: ["Maria", "Teresa"] }],
+          gender: "female", birthDate: "1975-05-23",
+          address: [{ line: ["CALLE MAYOR 45 3B"], city: "MADRID", postalCode: "28013", country: "ESP" }],
+          telecom: [{ system: "phone", value: "(34)915551234" }]
+        }
+      }, {
+        resource: {
+          resourceType: "Observation", id: "obs-1", status: "final",
+          code: { coding: [{ system: "http://loinc.org", code: "2093-3", display: "Cholesterol Total" }] },
+          subject: { reference: "Patient/patient-001" },
+          valueQuantity: { value: 245, unit: "mg/dL" },
+          referenceRange: [{ text: "<200" }],
+          interpretation: [{ coding: [{ display: "High" }] }]
+        }
+      }, {
+        resource: {
+          resourceType: "Condition", id: "cond-1",
+          clinicalStatus: { coding: [{ code: "active" }] },
+          code: { coding: [{ system: "http://hl7.org/fhir/sid/icd-10", code: "I50.0", display: "Congestive Heart Failure" }] },
+          subject: { reference: "Patient/patient-001" },
+          onsetDateTime: "2024-01-20"
+        }
+      }, {
+        resource: {
+          resourceType: "AllergyIntolerance", id: "allergy-1",
+          clinicalStatus: { coding: [{ code: "active" }] },
+          category: ["medication"], criticality: "low",
+          code: { coding: [{ code: "1191", display: "Aspirin" }], text: "Aspirin" },
+          patient: { reference: "Patient/patient-001" },
+          reaction: [{ manifestation: [{ text: "RASH" }], severity: "moderate" }]
+        }
+      }]
+    }, null, 2);
+
+    /* ================================================================== */
+    /*  Main App                                                          */
+    /* ================================================================== */
+    function EHRConverter() {
+      const [inputFormat, setInputFormat] = useState('HL7');
+      const [outputFormat, setOutputFormat] = useState('FHIR');
+      const [inputData, setInputData] = useState('');
+      const [outputData, setOutputData] = useState('');
+      const [isConverting, setIsConverting] = useState(false);
+      const [error, setError] = useState('');
+      const [success, setSuccess] = useState('');
+      const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
+
+      const loadExample = () => {
+        setInputData(inputFormat === 'HL7' ? hl7Example : fhirExample);
+        setOutputData(''); setError(''); setSuccess('');
+      };
+
+      const swapFormats = () => {
+        const temp = inputFormat;
+        setInputFormat(outputFormat);
+        setOutputFormat(temp);
+        setInputData(''); setOutputData(''); setError(''); setSuccess('');
+      };
+
+      const handleConvert = () => {
+        if (!inputData.trim()) { setError('Introduce datos para convertir'); return; }
+        setIsConverting(true); setError(''); setSuccess(''); setOutputData('');
+
+        setTimeout(() => {
+          try {
+            const result = inputFormat === 'HL7' ? hl7ToFhir(inputData) : fhirToHl7(inputData);
+            setOutputData(result);
+            setSuccess('Conversion exitosa');
+          } catch (err) {
+            setError(`Error: ${err.message}`);
+          } finally {
+            setIsConverting(false);
+          }
+        }, 300);
+      };
+
+      const generatePDF = () => {
+        const dataSource = outputData || inputData;
+        if (!dataSource.trim()) { setError('No hay datos para generar PDF'); return; }
+        setIsGeneratingPDF(true); setError(''); setSuccess('');
+
+        setTimeout(() => {
+          try {
+            const formatType = outputData ? outputFormat : inputFormat;
+            const html = generateClinicalHTML(dataSource, formatType);
+            const blob = new Blob([html], { type: 'text/html' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `historia_clinica_${Date.now()}.html`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            setSuccess('Historia clinica generada. Abre el archivo HTML y usa Ctrl+P para guardar como PDF.');
+          } catch (err) {
+            setError(`Error al generar: ${err.message}`);
+          } finally {
+            setIsGeneratingPDF(false);
+          }
+        }, 200);
+      };
+
+      const downloadOutput = () => {
+        const blob = new Blob([outputData], { type: 'text/plain' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `converted_${outputFormat.toLowerCase()}.${outputFormat === 'FHIR' ? 'json' : 'txt'}`;
+        a.click();
+        URL.revokeObjectURL(url);
+      };
+
+      const handleFileUpload = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => { setInputData(ev.target?.result || ''); setOutputData(''); setError(''); setSuccess(''); };
+        reader.readAsText(file);
+      };
+
+      return (
+        <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-50 p-4 md:p-6">
+          <div className="max-w-7xl mx-auto">
+            {/* Header */}
+            <div className="bg-white rounded-xl shadow-lg p-6 md:p-8 mb-6">
+              <div className="flex items-center justify-between flex-wrap gap-4">
+                <div>
+                  <h1 className="text-3xl md:text-4xl font-bold text-gray-900 mb-2">EHR Interoperability Converter</h1>
+                  <p className="text-gray-600 text-base md:text-lg">Convierte registros medicos entre HL7 v2 y FHIR R4</p>
+                </div>
+                <FileTextIcon size={48} className="text-blue-600" />
+              </div>
+            </div>
+
+            {/* Controls */}
+            <div className="bg-white rounded-xl shadow-lg p-6 mb-6">
+              <div className="flex items-center justify-center gap-4 md:gap-8 flex-wrap">
+                <div className="flex-1 min-w-[200px]">
+                  <label className="block text-sm font-medium text-gray-700 mb-2">Formato de Entrada</label>
+                  <select value={inputFormat} onChange={(e) => { setInputFormat(e.target.value); setInputData(''); setOutputData(''); }}
+                    className="w-full border-2 border-gray-300 rounded-lg px-4 py-3 text-lg font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                    <option value="HL7">HL7 v2</option>
+                    <option value="FHIR">FHIR R4</option>
+                  </select>
+                </div>
+
+                <button onClick={swapFormats} className="mt-6 bg-blue-100 p-3 rounded-full hover:bg-blue-200 transition" title="Intercambiar">
+                  <RefreshIcon size={24} className="text-blue-600" />
+                </button>
+
+                <div className="flex-1 min-w-[200px]">
+                  <label className="block text-sm font-medium text-gray-700 mb-2">Formato de Salida</label>
+                  <select value={outputFormat} onChange={(e) => { setOutputFormat(e.target.value); setOutputData(''); }}
+                    className="w-full border-2 border-gray-300 rounded-lg px-4 py-3 text-lg font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                    <option value="FHIR">FHIR R4</option>
+                    <option value="HL7">HL7 v2</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-6">
+                <button onClick={loadExample} className="bg-gray-100 text-gray-700 py-3 rounded-lg hover:bg-gray-200 font-medium">
+                  Cargar Ejemplo
+                </button>
+                <label className="bg-blue-600 text-white py-3 rounded-lg hover:bg-blue-700 font-medium cursor-pointer text-center flex items-center justify-center gap-2">
+                  <UploadIcon size={20} />Subir Archivo
+                  <input type="file" onChange={handleFileUpload} accept=".txt,.json,.hl7" className="hidden" />
+                </label>
+                <button onClick={handleConvert} disabled={isConverting || !inputData.trim()}
+                  className="bg-green-600 text-white py-3 rounded-lg hover:bg-green-700 disabled:bg-gray-400 font-medium flex items-center justify-center gap-2">
+                  {isConverting ? <><RefreshIcon size={20} className="anim-spin" />Convirtiendo...</> : <><ArrowRightIcon size={20} />Convertir</>}
+                </button>
+                <button onClick={generatePDF} disabled={isGeneratingPDF || (!inputData.trim() && !outputData.trim())}
+                  className="bg-purple-600 text-white py-3 rounded-lg hover:bg-purple-700 disabled:bg-gray-400 font-medium flex items-center justify-center gap-2">
+                  {isGeneratingPDF ? <><RefreshIcon size={20} className="anim-spin" />Generando...</> : <><FileTextIcon size={20} className="text-white" />Generar PDF</>}
+                </button>
+              </div>
+            </div>
+
+            {/* Messages */}
+            {error && (
+              <div className="bg-red-50 border-2 border-red-200 rounded-lg p-4 mb-6 flex items-start gap-3">
+                <AlertCircleIcon size={24} className="text-red-600 flex-shrink-0" />
+                <div className="text-red-800 font-medium">{error}</div>
+              </div>
+            )}
+            {success && (
+              <div className="bg-green-50 border-2 border-green-200 rounded-lg p-4 mb-6 flex items-start gap-3">
+                <CheckCircleIcon size={24} className="text-green-600 flex-shrink-0" />
+                <div className="text-green-800 font-medium">{success}</div>
+              </div>
+            )}
+
+            {/* Input / Output */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white rounded-xl shadow-lg p-6">
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-xl font-semibold text-gray-900">Entrada ({inputFormat})</h2>
+                  <span className="text-sm text-gray-500">{inputData.length} caracteres</span>
+                </div>
+                <textarea value={inputData} onChange={(e) => setInputData(e.target.value)}
+                  placeholder={`Pega datos en formato ${inputFormat} o carga un ejemplo...`}
+                  className="w-full h-96 border-2 border-gray-300 rounded-lg p-4 font-mono text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none resize-none" />
+              </div>
+
+              <div className="bg-white rounded-xl shadow-lg p-6">
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-xl font-semibold text-gray-900">Salida ({outputFormat})</h2>
+                  {outputData && (
+                    <button onClick={downloadOutput} className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 flex items-center gap-2">
+                      <DownloadIcon size={18} />Descargar
+                    </button>
+                  )}
+                </div>
+                <textarea value={outputData} readOnly placeholder="El resultado aparecera aqui..."
+                  className="w-full h-96 border-2 border-gray-300 rounded-lg p-4 font-mono text-sm bg-gray-50 resize-none" />
+              </div>
+            </div>
+
+            {/* Info */}
+            <div className="mt-6 bg-white rounded-xl shadow-lg p-6">
+              <h3 className="font-semibold text-gray-900 mb-3">Informacion</h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm text-gray-600">
+                <div><strong className="text-gray-900">HL7 v2:</strong> Estandar legacy usado en sistemas hospitalarios tradicionales. Formato basado en segmentos delimitados por pipes.</div>
+                <div><strong className="text-gray-900">FHIR R4:</strong> Estandar moderno basado en JSON/XML para interoperabilidad. Usa recursos tipados (Patient, Observation, etc.).</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<EHRConverter />);
+  </script>
+</body>
+</html>
