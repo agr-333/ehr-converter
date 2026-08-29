@@ -4,60 +4,49 @@ import { ArrowRight, RefreshCw, Upload, Download, FileText, AlertTriangle, Info,
 const FORMATS = {
   clinical: {
     label: '🏥 Clinical Interoperability',
-    color: 'blue',
     formats: {
-      HL7v2:  { label: 'HL7 v2',    desc: 'Legacy pipe-delimited messaging standard' },
-      FHIR:   { label: 'FHIR R4',   desc: 'Modern REST-based interoperability standard' },
-      CDA:    { label: 'CDA/C-CDA', desc: 'XML clinical document architecture (Epic, Cerner)' },
-      OPENEHR:{ label: 'openEHR',   desc: 'European/Australian EHR standard' },
+      HL7v2:   { label: 'HL7 v2',     desc: 'Legacy pipe-delimited messaging standard' },
+      FHIR:    { label: 'FHIR R4',    desc: 'Modern REST-based interoperability standard' },
+      CDA:     { label: 'CDA/C-CDA', desc: 'XML clinical document architecture (Epic, Cerner)' },
+      OPENEHR: { label: 'openEHR',    desc: 'European/Australian EHR standard' },
     }
   },
   insurance: {
     label: '💳 Insurance & Billing',
-    color: 'green',
     formats: {
-      X12_837:  { label: 'X12 837',  desc: 'Medical claims (professional & institutional)' },
-      X12_835:  { label: 'X12 835',  desc: 'Payment & remittance advice' },
-      NCPDP:    { label: 'NCPDP',    desc: 'Pharmacy claims & eligibility' },
+      X12_837: { label: 'X12 837', desc: 'Medical claims (professional & institutional)' },
+      X12_835: { label: 'X12 835', desc: 'Payment & remittance advice' },
+      NCPDP:   { label: 'NCPDP',   desc: 'Pharmacy claims & eligibility' },
     }
   },
   research: {
     label: '🔬 Research',
-    color: 'purple',
     formats: {
-      OMOP:   { label: 'OMOP CDM',    desc: 'Observational Medical Outcomes Partnership' },
-      REDCAP: { label: 'REDCap',      desc: 'Research Electronic Data Capture (JSON)' },
-      SDTM:   { label: 'CDISC/SDTM',  desc: 'FDA clinical trials submission standard' },
+      OMOP:   { label: 'OMOP CDM',   desc: 'Observational Medical Outcomes Partnership' },
+      REDCAP: { label: 'REDCap',     desc: 'Research Electronic Data Capture (JSON)' },
+      SDTM:   { label: 'CDISC/SDTM', desc: 'FDA clinical trials submission standard' },
     }
   }
 };
 
-// Semantic gap matrix
-const SEMANTIC_GAPS = {
-  // Clinical ↔ Insurance
-  'HL7v2->X12_837':   { level:'high',   src:'HL7 v2 events',  tgt:'CPT + ICD-10-PCS',    gap:'Clinical events must be translated to billable procedure codes. FHIR is not involved.', codes:['ICD-10-CM','CPT','HCPCS'], missing:['Revenue codes','Place of service','Modifier codes'] },
-  'FHIR->X12_837':    { level:'high',   src:'SNOMED/ICD-10-CM', tgt:'CPT + ICD-10-PCS',  gap:'FHIR carries clinical codes but billing requires CPT procedure codes and revenue codes not present in FHIR.', codes:['ICD-10-CM → ICD-10-PCS','SNOMED CT → CPT'], missing:['CPT codes','Revenue codes','NPI billing context'] },
-  'FHIR->X12_835':    { level:'high',   src:'FHIR Claim',     tgt:'X12 835 ERA',          gap:'Payment data requires payer-specific adjudication codes absent from FHIR.', codes:['FHIR → X12 Claim Adjustment'], missing:['CARC/RARC codes','Payer contract rates'] },
-  'CDA->X12_837':     { level:'high',   src:'CDA narrative',  tgt:'CPT + ICD-10-PCS',    gap:'Clinical narrative must be parsed, coded, and mapped to billable codes. Major semantic work required.', codes:['Narrative → ICD-10-CM','Narrative → CPT'], missing:['Structured coding','Billing context'] },
-  'FHIR->NCPDP':      { level:'medium', src:'FHIR Medication', tgt:'NCPDP Rx',            gap:'Drug coding differs: FHIR uses RxNorm, NCPDP uses NDC. Formulary data not in FHIR.', codes:['RxNorm → NDC'], missing:['Formulary codes','DAW codes','Pharmacy NPI'] },
-
-  // Clinical ↔ Research
-  'FHIR->OMOP':       { level:'high',   src:'FHIR codes',     tgt:'OMOP Concept IDs',    gap:'All FHIR clinical codes must be mapped to OMOP vocabulary concept IDs. No automatic translation exists.', codes:['SNOMED → OMOP','ICD-10 → OMOP','RxNorm → OMOP'], missing:['OMOP concept IDs','Era logic','Visit derivation'] },
-  'HL7v2->OMOP':      { level:'high',   src:'HL7 v2 codes',   tgt:'OMOP Concept IDs',    gap:'HL7 v2 uses local codes. Each institution needs a custom ETL mapping to OMOP vocabularies.', codes:['Local codes → OMOP'], missing:['Standard vocabularies','ETL mapping tables'] },
-  'FHIR->REDCAP':     { level:'medium', src:'FHIR resources', tgt:'REDCap instruments',  gap:'FHIR data must be mapped to study-specific REDCap field definitions. No universal mapping.', codes:['FHIR → Study variables'], missing:['Study-specific fields','Validation rules'] },
-  'FHIR->SDTM':       { level:'high',   src:'FHIR resources', tgt:'CDISC SDTM domains',  gap:'FHIR clinical data must be restructured into CDISC domains (DM, AE, LB, etc.) with controlled terminology.', codes:['ICD-10 → MedDRA','RxNorm → WHO Drug'], missing:['CDISC CT','MedDRA codes','Study metadata'] },
-  'CDA->OMOP':        { level:'high',   src:'CDA documents',  tgt:'OMOP CDM',            gap:'CDA sections must be parsed, coded, and mapped to OMOP. Each section type needs specific ETL logic.', codes:['CDA → OMOP'],  missing:['Parsing logic','OMOP mappings'] },
-
-  // Clinical ↔ Clinical
-  'HL7v2->FHIR':      { level:'low',    src:'HL7 v2 segments', tgt:'FHIR resources',     gap:'Structural translation is feasible but some HL7 v2 local codes may not have FHIR equivalents.', codes:['HL7 v2 → FHIR','Z-segments → Extensions'], missing:['Local code mappings','Z-segment extensions'] },
-  'FHIR->HL7v2':      { level:'low',    src:'FHIR resources', tgt:'HL7 v2 segments',     gap:'FHIR is richer than HL7 v2. Some FHIR data has no HL7 v2 segment equivalent.', codes:['FHIR → HL7 v2'], missing:['No HL7 v2 equivalent for some FHIR extensions'] },
-  'FHIR->CDA':        { level:'low',    src:'FHIR resources', tgt:'CDA sections',        gap:'Both are clinical standards. Structural mapping is well-defined but template validation varies.', codes:['FHIR → CDA templates'], missing:['Template IDs','CDA header metadata'] },
-  'CDA->FHIR':        { level:'low',    src:'CDA sections',   tgt:'FHIR resources',      gap:'Well-defined mapping exists. Some CDA narrative text may lose structure during conversion.', codes:['CDA → FHIR'], missing:['Narrative structure'] },
-  'HL7v2->CDA':       { level:'medium', src:'HL7 v2 messages', tgt:'CDA documents',      gap:'HL7 v2 messages must be assembled into clinical documents. Narrative generation required.', codes:['HL7 v2 → CDA'], missing:['Document structure','Narrative generation'] },
-  'FHIR->OPENEHR':    { level:'medium', src:'FHIR resources', tgt:'openEHR archetypes',  gap:'Conceptual overlap but different modeling approaches. Archetype mapping required.', codes:['FHIR → openEHR archetypes'], missing:['Archetype definitions','Template binding'] },
-
-  // Default
-  'default':          { level:'medium', src:'Source format',  tgt:'Target format',        gap:'Conversion may require semantic mapping beyond structural transformation.', codes:[], missing:[] },
+const GAPS = {
+  'HL7v2->X12_837': { level:'high',   src:'HL7 v2 events',      tgt:'CPT + ICD-10-PCS',     gap:'Clinical events must be translated to billable procedure codes. FHIR is not involved.',                                          codes:['ICD-10-CM','CPT','HCPCS'],                    missing:['Revenue codes','Place of service','Modifier codes'] },
+  'FHIR->X12_837':  { level:'high',   src:'SNOMED / ICD-10-CM', tgt:'CPT + ICD-10-PCS',     gap:'FHIR carries clinical codes but billing requires CPT procedure codes and revenue codes not present in FHIR.',                   codes:['ICD-10-CM → ICD-10-PCS','SNOMED CT → CPT'],  missing:['CPT codes','Revenue codes','NPI billing context'] },
+  'FHIR->X12_835':  { level:'high',   src:'FHIR Claim',         tgt:'X12 835 ERA',           gap:'Payment data requires payer-specific adjudication codes absent from FHIR.',                                                    codes:['FHIR → X12 Claim Adjustment'],                missing:['CARC/RARC codes','Payer contract rates'] },
+  'CDA->X12_837':   { level:'high',   src:'CDA narrative',      tgt:'CPT + ICD-10-PCS',     gap:'Clinical narrative must be parsed, coded, and mapped to billable codes. Major semantic work required.',                        codes:['Narrative → ICD-10-CM','Narrative → CPT'],    missing:['Structured coding','Billing context'] },
+  'FHIR->NCPDP':    { level:'medium', src:'FHIR Medication',    tgt:'NCPDP Rx',              gap:'Drug coding differs: FHIR uses RxNorm, NCPDP uses NDC. Formulary data not in FHIR.',                                          codes:['RxNorm → NDC'],                               missing:['Formulary codes','DAW codes','Pharmacy NPI'] },
+  'FHIR->OMOP':     { level:'high',   src:'FHIR codes',         tgt:'OMOP Concept IDs',      gap:'All FHIR clinical codes must be mapped to OMOP vocabulary concept IDs. No automatic translation exists.',                     codes:['SNOMED → OMOP','ICD-10 → OMOP','RxNorm → OMOP'], missing:['OMOP concept IDs','Era logic','Visit derivation'] },
+  'HL7v2->OMOP':    { level:'high',   src:'HL7 v2 codes',       tgt:'OMOP Concept IDs',      gap:'HL7 v2 uses local codes. Each institution needs a custom ETL mapping to OMOP vocabularies.',                                  codes:['Local codes → OMOP'],                         missing:['Standard vocabularies','ETL mapping tables'] },
+  'FHIR->REDCAP':   { level:'medium', src:'FHIR resources',     tgt:'REDCap instruments',    gap:'FHIR data must be mapped to study-specific REDCap field definitions. No universal mapping.',                                  codes:['FHIR → Study variables'],                     missing:['Study-specific fields','Validation rules'] },
+  'FHIR->SDTM':     { level:'high',   src:'FHIR resources',     tgt:'CDISC SDTM domains',   gap:'FHIR clinical data must be restructured into CDISC domains (DM, AE, LB) with controlled terminology.',                       codes:['ICD-10 → MedDRA','RxNorm → WHO Drug'],        missing:['CDISC CT','MedDRA codes','Study metadata'] },
+  'CDA->OMOP':      { level:'high',   src:'CDA documents',      tgt:'OMOP CDM',              gap:'CDA sections must be parsed, coded, and mapped to OMOP. Each section type needs specific ETL logic.',                         codes:['CDA → OMOP'],                                 missing:['Parsing logic','OMOP mappings'] },
+  'HL7v2->FHIR':    { level:'low',    src:'HL7 v2 segments',    tgt:'FHIR resources',        gap:'Structural translation is feasible but some HL7 v2 local codes may not have FHIR equivalents.',                               codes:['HL7 v2 → FHIR','Z-segments → Extensions'],   missing:['Local code mappings','Z-segment extensions'] },
+  'FHIR->HL7v2':    { level:'low',    src:'FHIR resources',     tgt:'HL7 v2 segments',       gap:'FHIR is richer than HL7 v2. Some FHIR data has no HL7 v2 segment equivalent.',                                               codes:['FHIR → HL7 v2'],                              missing:['No HL7 v2 equivalent for some FHIR extensions'] },
+  'FHIR->CDA':      { level:'low',    src:'FHIR resources',     tgt:'CDA sections',          gap:'Both are clinical standards. Structural mapping is well-defined but template validation varies.',                              codes:['FHIR → CDA templates'],                       missing:['Template IDs','CDA header metadata'] },
+  'CDA->FHIR':      { level:'low',    src:'CDA sections',       tgt:'FHIR resources',        gap:'Well-defined mapping exists. Some CDA narrative text may lose structure during conversion.',                                   codes:['CDA → FHIR'],                                 missing:['Narrative structure'] },
+  'HL7v2->CDA':     { level:'medium', src:'HL7 v2 messages',    tgt:'CDA documents',         gap:'HL7 v2 messages must be assembled into clinical documents. Narrative generation required.',                                    codes:['HL7 v2 → CDA'],                               missing:['Document structure','Narrative generation'] },
+  'FHIR->OPENEHR':  { level:'medium', src:'FHIR resources',     tgt:'openEHR archetypes',    gap:'Conceptual overlap but different modeling approaches. Archetype mapping required.',                                           codes:['FHIR → openEHR archetypes'],                  missing:['Archetype definitions','Template binding'] },
+  'default':        { level:'medium', src:'Source format',      tgt:'Target format',         gap:'Conversion may require semantic mapping beyond structural transformation.',                                                     codes:[],                                             missing:[] },
 };
 
 const EXAMPLES = {
@@ -99,141 +88,74 @@ OBX|1|NM|2093-3^CHOLESTEROL^LN||245|mg/dL|<200|H|||F`,
 <ClinicalDocument xmlns="urn:hl7-org:v3">
   <typeId root="2.16.840.1.113883.1.3" extension="POCD_HD000040"/>
   <templateId root="2.16.840.1.113883.10.20.22.1.2"/>
-  <id root="2.16.840.1.113883.19.5.99999.1" extension="20240122"/>
   <code code="34133-9" displayName="Summarization of Episode Note" codeSystem="2.16.840.1.113883.6.1"/>
   <title>Patient Summary</title>
-  <effectiveTime value="20240122"/>
-  <recordTarget>
-    <patientRole>
-      <patient>
-        <name><family>Garcia</family><given>Maria</given></name>
-        <administrativeGenderCode code="F"/>
-        <birthTime value="19750523"/>
-      </patient>
-    </patientRole>
-  </recordTarget>
-  <component><structuredBody>
-    <component><section>
-      <code code="11450-4" displayName="Problem List" codeSystem="2.16.840.1.113883.6.1"/>
-      <entry><observation classCode="OBS" moodCode="EVN">
-        <code code="55607006" codeSystem="2.16.840.1.113883.6.96" displayName="Problem"/>
-        <value xsi:type="CD" code="I50.0" codeSystem="2.16.840.1.113883.6.90" displayName="Congestive Heart Failure"/>
-      </observation></entry>
-    </section></component>
-  </structuredBody></component>
+  <recordTarget><patientRole><patient>
+    <name><family>Garcia</family><given>Maria</given></name>
+    <administrativeGenderCode code="F"/>
+    <birthTime value="19750523"/>
+  </patient></patientRole></recordTarget>
+  <component><structuredBody><component><section>
+    <code code="11450-4" displayName="Problem List" codeSystem="2.16.840.1.113883.6.1"/>
+    <entry><observation classCode="OBS" moodCode="EVN">
+      <value code="I50.0" codeSystem="2.16.840.1.113883.6.90" displayName="Congestive Heart Failure"/>
+    </observation></entry>
+  </section></component></structuredBody></component>
 </ClinicalDocument>`,
 
   OPENEHR: `{
   "_type": "COMPOSITION",
   "archetype_id": "openEHR-EHR-COMPOSITION.encounter.v1",
-  "language": {"code_string": "en"},
-  "category": {"defining_code": {"code_string": "433"}},
-  "composer": {"name": "Dr. Rodriguez"},
   "content": [{
     "_type": "OBSERVATION",
     "archetype_id": "openEHR-EHR-OBSERVATION.laboratory_test_result.v1",
-    "data": {
-      "events": [{
-        "data": {
-          "items": [{
-            "archetype_id": "openEHR-EHR-ELEMENT.lab_test_analyte.v1",
-            "name": {"value": "Cholesterol Total"},
-            "value": {"magnitude": 245, "units": "mg/dL"}
-          }]
-        }
-      }]
-    }
+    "data": {"events": [{"data": {"items": [{
+      "name": {"value": "Cholesterol Total"},
+      "value": {"magnitude": 245, "units": "mg/dL"}
+    }]}}]}
   }]
 }`,
 
   X12_837: `ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       *240122*1430*^*00501*000000001*0*P*:~
 GS*HC*SENDER*RECEIVER*20240122*1430*1*X*005010X222A1~
 ST*837*0001*005010X222A1~
-BPR*I*100.00*C*ACH*CTX*01*999999999*DA*123456*1512345678**01*999988888*DA*98765*20240122~
-NM1*41*2*HOSPITAL A*****46*123456789~
-NM1*40*2*BLUE CROSS*****46*987654321~
-HL*1**20*1~
 NM1*85*2*HOSPITAL A*****XX*1234567890~
-HL*2*1*22*0~
 NM1*QC*1*GARCIA*MARIA****MI*987654321~
 CLM*CLAIM001*1500.00***11:B:1*Y*A*Y*I~
 DX*ABK*I50.0~
 DX*APR*E78.5~
 SV1*HC:99213*150.00*UN*1***1~
-SE*15*0001~
+SE*10*0001~
 GE*1*1~
 IEA*1*000000001~`,
 
   X12_835: `ISA*00*          *00*          *ZZ*PAYER          *ZZ*HOSPITAL       *240122*1430*^*00501*000000001*0*P*:~
 GS*HP*PAYER*HOSPITAL*20240122*1430*1*X*005010X221A1~
 ST*835*0001*005010X221A1~
-BPR*I*125.00*C*ACH*CTX*01*123456789*DA*98765*1512345678**01*999999999*DA*123456*20240122~
 TRN*1*PAYMENT123*1512345678~
-DTM*405*20240122~
 N1*PR*BLUE CROSS SHIELD*XX*987654321~
 N1*PE*HOSPITAL A*XX*1234567890~
 CLP*CLAIM001*1*1500.00*125.00**MC*PATCTL001~
-NM1*QC*1*GARCIA*MARIA~
 SVC*HC:99213*150.00*125.00~
-DTM*150*20240120~
 CAS*CO*45*25.00~
-SE*12*0001~
+SE*9*0001~
 GE*1*1~
 IEA*1*000000001~`,
 
   NCPDP: `{
-  "transactionHeaderSegment": {
-    "binNumber": "610097",
-    "versionNumber": "D0",
-    "transactionCode": "B1",
-    "serviceProviderIdQualifier": "01",
-    "serviceProviderId": "1234567890",
-    "dateOfService": "20240122"
-  },
-  "insuranceSegment": {
-    "cardholderId": "987654321",
-    "patientFirstName": "MARIA",
-    "patientLastName": "GARCIA",
-    "dateOfBirth": "19750523",
-    "patientGenderCode": "2"
-  },
-  "claimSegment": {
-    "prescriptionNumber": "RX123456",
-    "productServiceId": "00071015523",
-    "productServiceIdQualifier": "03",
-    "quantityDispensed": "30",
-    "daysSupply": "30",
-    "dispensingStatus": "P",
-    "prescriberId": "9876543210",
-    "prescriberIdQualifier": "01"
-  },
-  "drugName": "Atorvastatin 40mg",
-  "ndcCode": "00071015523",
-  "rxNormCode": "617310"
+  "transactionHeader": { "binNumber": "610097", "transactionCode": "B1", "dateOfService": "20240122" },
+  "insuranceSegment": { "cardholderId": "987654321", "patientFirstName": "MARIA", "patientLastName": "GARCIA", "dateOfBirth": "19750523" },
+  "claimSegment": { "prescriptionNumber": "RX123456", "ndcCode": "00071015523", "rxNormCode": "617310", "drugName": "Atorvastatin 40mg", "quantityDispensed": "30", "daysSupply": "30" }
 }`,
 
   OMOP: `{
-  "person": {
-    "person_id": 12345,
-    "gender_concept_id": 8532,
-    "year_of_birth": 1975,
-    "month_of_birth": 5,
-    "day_of_birth": 23,
-    "race_concept_id": 8527,
-    "ethnicity_concept_id": 38003563
-  },
+  "person": { "person_id": 12345, "gender_concept_id": 8532, "year_of_birth": 1975, "race_concept_id": 8527 },
   "condition_occurrence": [{
-    "condition_occurrence_id": 1,
-    "person_id": 12345,
     "condition_concept_id": 319835,
     "condition_start_date": "2024-01-20",
-    "condition_type_concept_id": 32020,
-    "condition_source_value": "I50.0",
-    "condition_source_concept_id": 35207188
+    "condition_source_value": "I50.0"
   }],
   "measurement": [{
-    "measurement_id": 1,
-    "person_id": 12345,
     "measurement_concept_id": 4005765,
     "measurement_date": "2024-01-22",
     "value_as_number": 245,
@@ -246,70 +168,25 @@ IEA*1*000000001~`,
   "record_id": "PATIENT_001",
   "study_id": "CARDIO-2024",
   "redcap_event_name": "baseline_arm_1",
-  "demographics": {
-    "first_name": "Maria",
-    "last_name": "Garcia",
-    "dob": "1975-05-23",
-    "sex": "2",
-    "ethnicity": "1"
-  },
-  "vitals": {
-    "visit_date": "2024-01-22",
-    "diagnosis_chf": "1",
-    "diagnosis_hyperlipidemia": "1"
-  },
-  "labs": {
-    "cholesterol_total": "245",
-    "cholesterol_unit": "mg/dL",
-    "cholesterol_date": "2024-01-22",
-    "cholesterol_flag": "H"
-  },
-  "complete": "2"
+  "demographics": { "first_name": "Maria", "last_name": "Garcia", "dob": "1975-05-23", "sex": "2" },
+  "labs": { "cholesterol_total": "245", "cholesterol_unit": "mg/dL", "cholesterol_flag": "H" },
+  "diagnoses": { "chf": "1", "hyperlipidemia": "1" }
 }`,
 
   SDTM: `{
-  "DM": [{
-    "STUDYID": "CARDIO-2024",
-    "USUBJID": "CARDIO-2024-001",
-    "SUBJID": "001",
-    "RFSTDTC": "2024-01-22",
-    "DTHFL": "",
-    "SITEID": "HOSP-001",
-    "AGE": 48,
-    "AGEU": "YEARS",
-    "SEX": "F",
-    "RACE": "WHITE",
-    "ETHNIC": "NOT HISPANIC OR LATINO",
-    "COUNTRY": "ESP"
-  }],
-  "LB": [{
-    "STUDYID": "CARDIO-2024",
-    "USUBJID": "CARDIO-2024-001",
-    "LBSEQ": 1,
-    "LBTESTCD": "CHOL",
-    "LBTEST": "Cholesterol",
-    "LBCAT": "LIPID PANEL",
-    "LBORRES": "245",
-    "LBORRESU": "mg/dL",
-    "LBSTRESC": "245",
-    "LBSTRESN": 245,
-    "LBSTRESU": "mg/dL",
-    "LBNRHI": "200",
-    "LBNRIND": "HIGH",
-    "LBDTC": "2024-01-22"
-  }]
+  "DM": [{ "STUDYID": "CARDIO-2024", "USUBJID": "CARDIO-2024-001", "AGE": 48, "SEX": "F", "RACE": "WHITE", "COUNTRY": "ESP" }],
+  "LB": [{ "STUDYID": "CARDIO-2024", "USUBJID": "CARDIO-2024-001", "LBTESTCD": "CHOL", "LBTEST": "Cholesterol", "LBORRES": "245", "LBORRESU": "mg/dL", "LBNRIND": "HIGH", "LBDTC": "2024-01-22" }]
 }`
 };
 
-const GAP_COLORS = {
-  low:    { bg: 'bg-green-50',  border: 'border-green-300', icon: '✅', label: 'Low Gap',    text: 'text-green-800'  },
-  medium: { bg: 'bg-yellow-50', border: 'border-yellow-300',icon: '⚠️', label: 'Medium Gap', text: 'text-yellow-800' },
-  high:   { bg: 'bg-red-50',    border: 'border-red-300',   icon: '🚨', label: 'High Gap',   text: 'text-red-800'    },
+const GAP_STYLE = {
+  low:    { bg: 'bg-green-50',  border: 'border-green-300',  icon: '✅', label: 'Low Gap',    text: 'text-green-800'  },
+  medium: { bg: 'bg-yellow-50', border: 'border-yellow-300', icon: '⚠️', label: 'Medium Gap', text: 'text-yellow-800' },
+  high:   { bg: 'bg-red-50',    border: 'border-red-300',    icon: '🚨', label: 'High Gap',   text: 'text-red-800'    },
 };
 
-function getGapInfo(src, tgt) {
-  const key = `${src}->${tgt}`;
-  return SEMANTIC_GAPS[key] || SEMANTIC_GAPS[`${tgt}->${src}`] || SEMANTIC_GAPS['default'];
+function getGap(src, tgt) {
+  return GAPS[`${src}->${tgt}`] || GAPS[`${tgt}->${src}`] || GAPS['default'];
 }
 
 function getCategory(fmt) {
@@ -319,201 +196,179 @@ function getCategory(fmt) {
   return null;
 }
 
-export default function EHRConverter() {
-  const [inputFormat, setInputFormat]   = useState('HL7v2');
-  const [outputFormat, setOutputFormat] = useState('FHIR');
-  const [inputData, setInputData]       = useState('');
-  const [outputData, setOutputData]     = useState('');
-  const [isConverting, setIsConverting] = useState(false);
-  const [isGenPDF, setIsGenPDF]         = useState(false);
-  const [error, setError]               = useState('');
-  const [success, setSuccess]           = useState('');
-  const [showGap, setShowGap]           = useState(true);
+function flatFormats() {
+  return Object.values(FORMATS).flatMap(c => Object.entries(c.formats));
+}
 
-  const allFormats = Object.values(FORMATS).flatMap(c => Object.keys(c.formats));
-  const gap = getGapInfo(inputFormat, outputFormat);
-  const gapStyle = GAP_COLORS[gap.level];
-  const srcCat = getCategory(inputFormat);
-  const tgtCat = getCategory(outputFormat);
-  const crossCategory = srcCat !== tgtCat;
+function formatLabel(key) {
+  return flatFormats().find(([k]) => k === key)?.[1]?.label || key;
+}
+
+export default function EHRConverter() {
+  const [inputFmt, setInputFmt]   = useState('HL7v2');
+  const [outputFmt, setOutputFmt] = useState('FHIR');
+  const [inputData, setInputData] = useState('');
+  const [outputData, setOutputData] = useState('');
+  const [converting, setConverting] = useState(false);
+  const [genPDF, setGenPDF]       = useState(false);
+  const [error, setError]         = useState('');
+  const [success, setSuccess]     = useState('');
+  const [showGap, setShowGap]     = useState(true);
+
+  const gap      = getGap(inputFmt, outputFmt);
+  const gs       = GAP_STYLE[gap.level];
+  const crossCat = getCategory(inputFmt) !== getCategory(outputFmt);
 
   const loadExample = () => {
-    setInputData(EXAMPLES[inputFormat] || '');
-    setOutputData('');
-    setError('');
-    setSuccess('');
+    setInputData(EXAMPLES[inputFmt] || '');
+    setOutputData(''); setError(''); setSuccess('');
   };
 
-  const swapFormats = () => {
-    setInputFormat(outputFormat);
-    setOutputFormat(inputFormat);
-    setInputData('');
-    setOutputData('');
-    setError('');
-    setSuccess('');
+  const swap = () => {
+    setInputFmt(outputFmt); setOutputFmt(inputFmt);
+    setInputData(''); setOutputData(''); setError(''); setSuccess('');
   };
 
-  const handleConvert = async () => {
-    if (!inputData.trim()) { setError('Introduce datos para convertir'); return; }
-    setIsConverting(true);
-    setError('');
-    setSuccess('');
-    setOutputData('');
-
+  const convert = async () => {
+    if (!inputData.trim()) { setError('Please enter data to convert'); return; }
+    setConverting(true); setError(''); setSuccess(''); setOutputData('');
     try {
-      const srcLabel = Object.values(FORMATS).flatMap(c => Object.entries(c.formats)).find(([k]) => k === inputFormat)?.[1]?.label || inputFormat;
-      const tgtLabel = Object.values(FORMATS).flatMap(c => Object.entries(c.formats)).find(([k]) => k === outputFormat)?.[1]?.label || outputFormat;
+      const prompt = `You are a healthcare data interoperability expert. Convert the following ${formatLabel(inputFmt)} data to ${formatLabel(outputFmt)} format.
 
-      const prompt = `You are a healthcare data interoperability expert. Convert the following ${srcLabel} data to ${tgtLabel} format.
-
-INPUT (${srcLabel}):
+INPUT (${formatLabel(inputFmt)}):
+\`\`\`
 ${inputData}
+\`\`\`
 
-Instructions:
-- Perform a faithful structural and semantic conversion
-- Preserve all clinical data present in the source
+Rules:
+- Faithful structural and semantic conversion
+- Preserve all clinical data
 - Use appropriate code systems for the target format
-- Return ONLY the converted data with no explanation or markdown
+- Return ONLY the converted data, no explanation, no markdown fences`;
 
-Convert to ${tgtLabel}:`;
-
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
+      const res  = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: "claude-sonnet-4-20250514",
-          max_tokens: 8000,
-          messages: [{ role: "user", content: prompt }]
-        })
+        body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: 8000, messages: [{ role: "user", content: prompt }] })
       });
-
-      if (!response.ok) throw new Error('API error');
-      const data = await response.json();
-      let content = data.content?.find(i => i.type === 'text')?.text || '';
+      if (!res.ok) throw new Error(`API error ${res.status}`);
+      const d    = await res.json();
+      let content = d.content?.find(i => i.type === 'text')?.text || '';
       content = content.replace(/```[\w]*\n?/g, '').replace(/```/g, '').trim();
-
       setOutputData(content);
-      setSuccess('✓ Conversion completed');
-    } catch (err) {
-      setError(`Error: ${err.message}`);
+      setSuccess('✓ Conversion completed successfully');
+    } catch (e) {
+      setError(`Error: ${e.message}`);
     } finally {
-      setIsConverting(false);
+      setConverting(false);
     }
   };
 
   const generatePDF = async () => {
     const src = outputData || inputData;
-    if (!src.trim()) { setError('No data available'); return; }
-    setIsGenPDF(true);
-    setError('');
-
+    if (!src.trim()) { setError('No data available to generate PDF'); return; }
+    setGenPDF(true); setError('');
     try {
-      const fmt = outputData ? outputFormat : inputFormat;
-      const prompt = `Generate a professional clinical history HTML document from this ${fmt} data. Include all sections: patient demographics, diagnoses, lab results (as table), allergies (highlighted red), procedures, insurance. Use professional CSS. Return ONLY HTML starting with <!DOCTYPE html>:\n\n${src}`;
+      const fmt = outputData ? outputFmt : inputFmt;
+      const prompt = `Generate a professional clinical history HTML document from this ${fmt} data. Include ALL sections: patient demographics, diagnoses with ICD codes, lab results as a formatted table, allergies highlighted in red, procedures, insurance info. Professional CSS styling. Return ONLY valid HTML starting with <!DOCTYPE html>, no markdown.
 
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
+DATA:
+${src}`;
+
+      const res  = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: "claude-sonnet-4-20250514",
-          max_tokens: 8000,
-          messages: [{ role: "user", content: prompt }]
-        })
+        body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: 8000, messages: [{ role: "user", content: prompt }] })
       });
-
-      if (!response.ok) throw new Error('API error');
-      const data = await response.json();
-      let html = data.content?.find(i => i.type === 'text')?.text || '';
+      if (!res.ok) throw new Error(`API error ${res.status}`);
+      const d    = await res.json();
+      let html   = d.content?.find(i => i.type === 'text')?.text || '';
       html = html.replace(/```html\n?/g, '').replace(/```/g, '').trim();
-
       const blob = new Blob([html], { type: 'text/html' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
+      const url  = URL.createObjectURL(blob);
+      const a    = document.createElement('a');
       a.href = url; a.download = `clinical_history_${Date.now()}.html`;
       a.click(); URL.revokeObjectURL(url);
-      setSuccess('✓ Clinical history downloaded. Open and press Ctrl+P to save as PDF.');
-    } catch (err) {
-      setError(`Error: ${err.message}`);
+      setSuccess('✓ Clinical history downloaded. Open the HTML file and press Ctrl+P to save as PDF.');
+    } catch (e) {
+      setError(`Error: ${e.message}`);
     } finally {
-      setIsGenPDF(false);
+      setGenPDF(false);
     }
   };
 
-  const downloadOutput = () => {
-    const ext = outputFormat === 'FHIR' || outputFormat === 'OMOP' || outputFormat === 'REDCAP' || outputFormat === 'OPENEHR' || outputFormat === 'NCPDP' ? 'json' : outputFormat === 'CDA' || outputFormat === 'SDTM' ? 'xml' : 'txt';
+  const download = () => {
+    const ext = ['FHIR','OMOP','REDCAP','OPENEHR','NCPDP'].includes(outputFmt) ? 'json'
+              : ['CDA','SDTM'].includes(outputFmt) ? 'xml' : 'txt';
     const blob = new Blob([outputData], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = `converted_${outputFormat}.${ext}`;
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    a.href = url; a.download = `converted_${outputFmt}.${ext}`;
     a.click(); URL.revokeObjectURL(url);
   };
 
-  const handleFileUpload = (e) => {
+  const uploadFile = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      setInputData(ev.target?.result || '');
-      setOutputData(''); setError(''); setSuccess('');
-    };
-    reader.readAsText(file);
+    const r = new FileReader();
+    r.onload = ev => { setInputData(ev.target?.result || ''); setOutputData(''); setError(''); setSuccess(''); };
+    r.readAsText(file);
   };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50 p-4">
-      <div className="max-w-7xl mx-auto">
+      <div className="max-w-7xl mx-auto space-y-6">
 
         {/* Header */}
-        <div className="bg-white rounded-xl shadow-md p-6 mb-6">
+        <div className="bg-white rounded-xl shadow p-6">
           <h1 className="text-3xl font-bold text-gray-900 mb-1">EHR Interoperability Converter</h1>
-          <p className="text-gray-500">Convert healthcare records across clinical, insurance, and research formats</p>
+          <p className="text-gray-500 text-sm">Convert healthcare records across clinical, insurance, and research formats</p>
         </div>
 
         {/* Format selector */}
-        <div className="bg-white rounded-xl shadow-md p-6 mb-6">
-          <div className="flex items-center gap-4 flex-wrap">
+        <div className="bg-white rounded-xl shadow p-6">
+          <div className="flex items-start gap-4 flex-wrap">
+            {/* Input format */}
             <div className="flex-1 min-w-[180px]">
               <label className="block text-xs font-semibold text-gray-500 uppercase mb-2">Input Format</label>
               <select
-                value={inputFormat}
-                onChange={e => { setInputFormat(e.target.value); setInputData(''); setOutputData(''); }}
+                value={inputFmt}
+                onChange={e => { setInputFmt(e.target.value); setInputData(''); setOutputData(''); }}
                 className="w-full border-2 border-gray-200 rounded-lg px-3 py-2 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
               >
-                {Object.entries(FORMATS).map(([cat, data]) => (
-                  <optgroup key={cat} label={data.label}>
-                    {Object.entries(data.formats).map(([k, v]) => (
+                {Object.entries(FORMATS).map(([cat, d]) => (
+                  <optgroup key={cat} label={d.label}>
+                    {Object.entries(d.formats).map(([k, v]) => (
                       <option key={k} value={k}>{v.label}</option>
                     ))}
                   </optgroup>
                 ))}
               </select>
-              <p className="text-xs text-gray-400 mt-1">
-                {Object.values(FORMATS).flatMap(c => Object.entries(c.formats)).find(([k]) => k === inputFormat)?.[1]?.desc}
-              </p>
+              <p className="text-xs text-gray-400 mt-1">{flatFormats().find(([k]) => k === inputFmt)?.[1]?.desc}</p>
             </div>
 
-            <button onClick={swapFormats} className="mt-2 p-3 bg-blue-50 rounded-full hover:bg-blue-100 transition">
+            {/* Swap */}
+            <button onClick={swap} className="mt-7 p-3 bg-blue-50 rounded-full hover:bg-blue-100 transition">
               <RefreshCw size={20} className="text-blue-600" />
             </button>
 
+            {/* Output format */}
             <div className="flex-1 min-w-[180px]">
               <label className="block text-xs font-semibold text-gray-500 uppercase mb-2">Output Format</label>
               <select
-                value={outputFormat}
-                onChange={e => { setOutputFormat(e.target.value); setOutputData(''); }}
+                value={outputFmt}
+                onChange={e => { setOutputFmt(e.target.value); setOutputData(''); }}
                 className="w-full border-2 border-gray-200 rounded-lg px-3 py-2 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
               >
-                {Object.entries(FORMATS).map(([cat, data]) => (
-                  <optgroup key={cat} label={data.label}>
-                    {Object.entries(data.formats).map(([k, v]) => (
-                      <option key={k} value={k} disabled={k === inputFormat}>{v.label}</option>
+                {Object.entries(FORMATS).map(([cat, d]) => (
+                  <optgroup key={cat} label={d.label}>
+                    {Object.entries(d.formats).map(([k, v]) => (
+                      <option key={k} value={k} disabled={k === inputFmt}>{v.label}</option>
                     ))}
                   </optgroup>
                 ))}
               </select>
-              <p className="text-xs text-gray-400 mt-1">
-                {Object.values(FORMATS).flatMap(c => Object.entries(c.formats)).find(([k]) => k === outputFormat)?.[1]?.desc}
-              </p>
+              <p className="text-xs text-gray-400 mt-1">{flatFormats().find(([k]) => k === outputFmt)?.[1]?.desc}</p>
             </div>
           </div>
 
@@ -522,96 +377,82 @@ Convert to ${tgtLabel}:`;
             <button onClick={loadExample} className="bg-gray-100 text-gray-700 py-2.5 rounded-lg hover:bg-gray-200 font-medium text-sm">
               Load Example
             </button>
-            <label className="bg-blue-600 text-white py-2.5 rounded-lg hover:bg-blue-700 font-medium text-sm cursor-pointer text-center">
-              <Upload size={16} className="inline mr-1" /> Upload File
-              <input type="file" onChange={handleFileUpload} accept=".txt,.json,.xml,.hl7,.csv" className="hidden" />
+            <label className="bg-blue-600 text-white py-2.5 rounded-lg hover:bg-blue-700 font-medium text-sm cursor-pointer text-center flex items-center justify-center gap-1">
+              <Upload size={15} /> Upload File
+              <input type="file" onChange={uploadFile} accept=".txt,.json,.xml,.hl7" className="hidden" />
             </label>
             <button
-              onClick={handleConvert}
-              disabled={isConverting || !inputData.trim()}
-              className="bg-green-600 text-white py-2.5 rounded-lg hover:bg-green-700 disabled:bg-gray-400 font-medium text-sm flex items-center justify-center gap-2"
+              onClick={convert}
+              disabled={converting || !inputData.trim()}
+              className="bg-green-600 text-white py-2.5 rounded-lg hover:bg-green-700 disabled:bg-gray-400 font-medium text-sm flex items-center justify-center gap-1"
             >
-              {isConverting
-                ? <><RefreshCw size={16} className="animate-spin" /> Converting...</>
-                : <><ArrowRight size={16} /> Convert</>}
+              {converting ? <><RefreshCw size={15} className="animate-spin" /> Converting...</> : <><ArrowRight size={15} /> Convert</>}
             </button>
             <button
               onClick={generatePDF}
-              disabled={isGenPDF || (!inputData.trim() && !outputData.trim())}
-              className="bg-purple-600 text-white py-2.5 rounded-lg hover:bg-purple-700 disabled:bg-gray-400 font-medium text-sm flex items-center justify-center gap-2"
+              disabled={genPDF || (!inputData.trim() && !outputData.trim())}
+              className="bg-purple-600 text-white py-2.5 rounded-lg hover:bg-purple-700 disabled:bg-gray-400 font-medium text-sm flex items-center justify-center gap-1"
             >
-              {isGenPDF
-                ? <><RefreshCw size={16} className="animate-spin" /> Generating...</>
-                : <><FileText size={16} /> Clinical PDF</>}
+              {genPDF ? <><RefreshCw size={15} className="animate-spin" /> Generating...</> : <><FileText size={15} /> Clinical PDF</>}
             </button>
           </div>
         </div>
 
-        {/* ── SEMANTIC GAP PANEL ── */}
-        <div className={`rounded-xl border-2 shadow-md mb-6 overflow-hidden ${gapStyle.bg} ${gapStyle.border}`}>
-          <button
-            onClick={() => setShowGap(!showGap)}
-            className="w-full flex items-center justify-between p-4"
-          >
-            <div className="flex items-center gap-3">
-              <AlertTriangle size={20} className={gapStyle.text} />
-              <span className={`font-bold text-base ${gapStyle.text}`}>
-                Semantic Gap Analysis: {inputFormat} → {outputFormat}
+        {/* Semantic Gap Panel */}
+        <div className={`rounded-xl border-2 shadow overflow-hidden ${gs.bg} ${gs.border}`}>
+          <button onClick={() => setShowGap(v => !v)} className="w-full flex items-center justify-between p-4">
+            <div className="flex items-center gap-3 flex-wrap">
+              <AlertTriangle size={20} className={gs.text} />
+              <span className={`font-bold ${gs.text}`}>Semantic Gap Analysis: {inputFmt} → {outputFmt}</span>
+              <span className={`px-2 py-0.5 rounded-full text-xs font-bold border ${gs.border} ${gs.text}`}>
+                {gs.icon} {gs.label}
               </span>
-              <span className={`px-2 py-0.5 rounded-full text-xs font-bold border ${gapStyle.border} ${gapStyle.text}`}>
-                {gapStyle.icon} {gapStyle.label}
-              </span>
-              {crossCategory && (
+              {crossCat && (
                 <span className="px-2 py-0.5 bg-red-100 border border-red-300 text-red-700 rounded-full text-xs font-bold">
                   ⚡ Cross-Category Conversion
                 </span>
               )}
             </div>
-            {showGap ? <ChevronUp size={18} className={gapStyle.text} /> : <ChevronDown size={18} className={gapStyle.text} />}
+            {showGap ? <ChevronUp size={18} className={gs.text} /> : <ChevronDown size={18} className={gs.text} />}
           </button>
 
           {showGap && (
             <div className="px-5 pb-5 space-y-4">
-
-              {/* FHIR role banner */}
+              {/* FHIR as carrier */}
               <div className="bg-white border border-gray-200 rounded-lg p-4 flex items-start gap-3">
                 <Info size={18} className="text-blue-600 flex-shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-semibold text-gray-900 text-sm mb-1">
-                    FHIR as a Data Carrier — Not a Semantic Translator
-                  </p>
+                  <p className="font-semibold text-gray-900 text-sm mb-1">FHIR as a Data Carrier — Not a Semantic Translator</p>
                   <p className="text-gray-600 text-sm">
-                    FHIR is a transport and structural standard. It can carry data between systems, 
-                    but it <strong>does not resolve mismatches</strong> between clinical coding systems 
-                    (SNOMED, LOINC), billing codes (CPT, ICD-10-PCS), and research vocabularies (OMOP, MedDRA). 
+                    FHIR is a transport and structural standard. It can carry data between systems, but it{' '}
+                    <strong>does not resolve mismatches</strong> between clinical coding systems (SNOMED, LOINC),
+                    billing codes (CPT, ICD-10-PCS), and research vocabularies (OMOP, MedDRA).
                     Each conversion may require additional mapping work beyond what any transport standard can provide.
                   </p>
                 </div>
               </div>
 
-              {/* Gap details */}
+              {/* Three info boxes */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="bg-white rounded-lg p-4 border border-gray-200">
-                  <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Source Coding System</p>
-                  <p className="font-medium text-gray-900">{gap.src}</p>
-                </div>
-                <div className="bg-white rounded-lg p-4 border border-gray-200">
-                  <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Target Coding System</p>
-                  <p className="font-medium text-gray-900">{gap.tgt}</p>
-                </div>
-                <div className="bg-white rounded-lg p-4 border border-gray-200">
-                  <p className="text-xs font-semibold text-gray-500 uppercase mb-2">FHIR Role</p>
-                  <p className="font-medium text-gray-900">
-                    {inputFormat === 'FHIR' || outputFormat === 'FHIR' ? 'Data carrier only ≠ Semantic translator' : 'Not directly involved'}
-                  </p>
-                </div>
+                {[
+                  { title: 'Source Coding System', value: gap.src },
+                  { title: 'Target Coding System', value: gap.tgt },
+                  { title: 'FHIR Role', value: (inputFmt === 'FHIR' || outputFmt === 'FHIR') ? 'Data carrier only ≠ Semantic translator' : 'Not directly involved' },
+                ].map(({ title, value }) => (
+                  <div key={title} className="bg-white rounded-lg p-4 border border-gray-200">
+                    <p className="text-xs font-semibold text-gray-500 uppercase mb-1">{title}</p>
+                    <p className="font-medium text-gray-900 text-sm">{value}</p>
+                  </div>
+                ))}
               </div>
 
+              {/* Gap description */}
               <div className="bg-white rounded-lg p-4 border border-gray-200">
-                <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Semantic Gap Description</p>
+                <p className="text-xs font-semibold text-gray-500 uppercase mb-1">Semantic Gap Description</p>
                 <p className="text-gray-800 text-sm">{gap.gap}</p>
               </div>
 
+              {/* Codes + Missing */}
               {(gap.codes?.length > 0 || gap.missing?.length > 0) && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {gap.codes?.length > 0 && (
@@ -628,7 +469,7 @@ Convert to ${tgtLabel}:`;
                   )}
                   {gap.missing?.length > 0 && (
                     <div className="bg-white rounded-lg p-4 border border-gray-200">
-                      <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Missing in Source / Cannot Auto-Map</p>
+                      <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Missing / Cannot Auto-Map</p>
                       <ul className="space-y-1">
                         {gap.missing.map((m, i) => (
                           <li key={i} className="text-sm text-red-700 flex items-center gap-2">
@@ -645,34 +486,30 @@ Convert to ${tgtLabel}:`;
         </div>
 
         {/* Error / Success */}
-        {error && (
-          <div className="bg-red-50 border border-red-200 rounded-lg p-4 mb-6 text-red-800 text-sm">{error}</div>
-        )}
-        {success && (
-          <div className="bg-green-50 border border-green-200 rounded-lg p-4 mb-6 text-green-800 text-sm">{success}</div>
-        )}
+        {error   && <div className="bg-red-50 border border-red-200 rounded-lg p-4 text-red-800 text-sm">{error}</div>}
+        {success && <div className="bg-green-50 border border-green-200 rounded-lg p-4 text-green-800 text-sm">{success}</div>}
 
-        {/* Input / Output panels */}
+        {/* Input / Output */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-white rounded-xl shadow-md p-6">
+          <div className="bg-white rounded-xl shadow p-6">
             <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-gray-900">Input — {Object.values(FORMATS).flatMap(c => Object.entries(c.formats)).find(([k]) => k === inputFormat)?.[1]?.label}</h2>
+              <h2 className="font-semibold text-gray-900 text-sm">Input — {formatLabel(inputFmt)}</h2>
               <span className="text-xs text-gray-400">{inputData.length} chars</span>
             </div>
             <textarea
               value={inputData}
               onChange={e => setInputData(e.target.value)}
-              placeholder={`Paste ${inputFormat} data here or click Load Example...`}
+              placeholder={`Paste ${inputFmt} data here or click Load Example...`}
               className="w-full h-80 border-2 border-gray-200 rounded-lg p-3 font-mono text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none resize-none"
             />
           </div>
 
-          <div className="bg-white rounded-xl shadow-md p-6">
+          <div className="bg-white rounded-xl shadow p-6">
             <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-gray-900">Output — {Object.values(FORMATS).flatMap(c => Object.entries(c.formats)).find(([k]) => k === outputFormat)?.[1]?.label}</h2>
+              <h2 className="font-semibold text-gray-900 text-sm">Output — {formatLabel(outputFmt)}</h2>
               {outputData && (
-                <button onClick={downloadOutput} className="bg-blue-600 text-white px-3 py-1.5 rounded-lg hover:bg-blue-700 text-xs flex items-center gap-1">
-                  <Download size={14} /> Download
+                <button onClick={download} className="bg-blue-600 text-white px-3 py-1.5 rounded-lg hover:bg-blue-700 text-xs flex items-center gap-1">
+                  <Download size={13} /> Download
                 </button>
               )}
             </div>
@@ -686,14 +523,14 @@ Convert to ${tgtLabel}:`;
         </div>
 
         {/* Format reference */}
-        <div className="mt-6 bg-white rounded-xl shadow-md p-6">
+        <div className="bg-white rounded-xl shadow p-6">
           <h3 className="font-semibold text-gray-900 mb-4">Supported Formats Reference</h3>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {Object.entries(FORMATS).map(([cat, data]) => (
+            {Object.entries(FORMATS).map(([cat, d]) => (
               <div key={cat} className="border rounded-lg p-4">
-                <h4 className="font-semibold text-gray-900 mb-2 text-sm">{data.label}</h4>
+                <h4 className="font-semibold text-gray-900 mb-2 text-sm">{d.label}</h4>
                 <ul className="space-y-1.5">
-                  {Object.entries(data.formats).map(([k, v]) => (
+                  {Object.entries(d.formats).map(([k, v]) => (
                     <li key={k} className="text-xs text-gray-600">
                       <span className="font-medium text-gray-900">{v.label}</span> — {v.desc}
                     </li>
